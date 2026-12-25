@@ -4,7 +4,6 @@ import os
 import sys
 import tempfile
 import unittest
-import urllib.parse
 import zipfile
 import xml.etree.ElementTree as ET
 from datetime import date
@@ -62,24 +61,6 @@ class Achatar(unittest.TestCase):
 
     def test_resposta_vazia(self):
         self.assertEqual(cpfl.achatar("Sorocaba", []), [])
-
-
-class CorpoDoEmail(unittest.TestCase):
-    def test_traz_horario_servico_e_ruas(self):
-        texto = cpfl.corpo_texto(cpfl.achatar("Sorocaba", resposta(DOC)), DIA, DIA)
-        self.assertIn("desligamento 09:00 às 12:30 (Manutenção)", texto)
-        self.assertIn("R DAS FLORES 10 ao 90", texto)
-
-    def test_dia_sem_desligamentos(self):
-        self.assertIn("Nenhum desligamento programado", cpfl.corpo_texto([], DIA, DIA))
-
-    def test_lista_longa_respeita_limite_do_link(self):
-        bairros = {f"BAIRRO {i}": [f"R NUMERO {j} DO BAIRRO {i}" for j in range(30)] for i in range(80)}
-        linhas = cpfl.achatar("Sorocaba", resposta(documento("TES 3", "09:00", "12:00", bairros)))
-        texto = cpfl.corpo_texto(linhas, DIA, DIA, limite_url=7000)
-        # folga para o aviso de corte, acrescentado depois da última checagem
-        self.assertLess(len(urllib.parse.quote_plus(texto)), 7200)
-        self.assertIn("a lista continua no Excel", texto)
 
 
 class Excel(unittest.TestCase):

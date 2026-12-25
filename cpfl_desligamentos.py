@@ -1,8 +1,8 @@
 """
-Consulta os desligamentos programados (manutenções) da CPFL para as cidades atendidas
+Consulta os desligamentos programados (manutenções) da CPFL para as cidades configuradas
 e gera um relatório em Excel e HTML, organizado por Data / Cidade / Bairro.
 
-Fonte: API pública do portal CPFL "Consulta de Desligamento Programado"
+Fonte: endpoint público do portal CPFL "Consulta de Desligamento Programado"
        https://spir.cpfl.com.br/Publico/ConsultaDesligamentoProgramado/Visualizar/4
 
 Uso:
@@ -18,8 +18,10 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+import webbrowser
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -187,8 +189,8 @@ def gerar_excel(linhas: list[dict], caminho: str, inicio: date, fim: date) -> No
     wb.save(caminho)
 
 
-def gerar_html(linhas: list[dict], inicio: date, fim: date, para_email: bool = False) -> str:
-    """HTML do relatório. Para e-mail, as ruas viram só a contagem (a lista completa vai no Excel)."""
+def gerar_html(linhas: list[dict], inicio: date, fim: date) -> str:
+    """HTML do relatório, com as ruas recolhidas em cada bairro."""
     e = html.escape
     grupos: dict = defaultdict(lambda: defaultdict(list))
     for l in linhas:
@@ -224,11 +226,8 @@ gerado em {datetime.now():%d/%m/%Y %H:%M} · fonte: spir.cpfl.com.br</div>"""]
                           "<th>Tipo</th><th>Motivo</th><th>Documento</th><th>Ruas</th></tr>")
             for l in sorted(grupos[d][cidade], key=lambda x: (x["bairro"], x["inicio"])):
                 cls = "p" if l["tipo"].startswith("Pisca") else "d"
-                if para_email:
-                    ruas_td = f"{len(l['ruas'])}"
-                else:
-                    ruas = "<br>".join(e(r) for r in l["ruas"])
-                    ruas_td = f"<details><summary>{len(l['ruas'])} rua(s)</summary>{ruas}</details>"
+                ruas = "<br>".join(e(r) for r in l["ruas"])
+                ruas_td = f"<details><summary>{len(l['ruas'])} rua(s)</summary>{ruas}</details>"
                 partes.append(
                     f"<tr><td><b>{e(l['bairro'])}</b></td>"
                     f"<td>{l['inicio']:%H:%M}–{l['fim']:%H:%M}</td>"
@@ -237,203 +236,18 @@ gerado em {datetime.now():%d/%m/%Y %H:%M} · fonte: spir.cpfl.com.br</div>"""]
                     f"<td>{ruas_td}</td></tr>")
             partes.append("</table>")
         partes.append("</div>")
-    if para_email:
-        partes.append('<p class="sub">A lista completa de ruas está no Excel em anexo.</p>')
     partes.append("</body></html>")
     return "\n".join(partes)
-
-
-# --------------------------------------------------------------------------- e-mail
-CONFIG_EMAIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "email_config.json")
-
-
-def ler_senha_windows(alvo: str) -> str:
-    """Lê a senha guardada no Gerenciador de Credenciais do Windows (cmdkey /generic:<alvo>)."""
-    import ctypes
-    from ctypes import wintypes
-
-    class CREDENTIAL(ctypes.Structure):
-        _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD),
-                    ("TargetName", wintypes.LPWSTR), ("Comment", wintypes.LPWSTR),
-                    ("LastWritten", wintypes.FILETIME), ("CredentialBlobSize", wintypes.DWORD),
-                    ("CredentialBlob", ctypes.POINTER(ctypes.c_char)), ("Persist", wintypes.DWORD),
-                    ("AttributeCount", wintypes.DWORD), ("Attributes", ctypes.c_void_p),
-                    ("TargetAlias", wintypes.LPWSTR), ("UserName", wintypes.LPWSTR)]
-
-    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
-    pcred = ctypes.POINTER(CREDENTIAL)()
-    if not advapi.CredReadW(alvo, 1, 0, ctypes.byref(pcred)):  # 1 = CRED_TYPE_GENERIC
-        raise RuntimeError(f"Credencial '{alvo}' não encontrada no Gerenciador de Credenciais do Windows. "
-                           f"Cadastre com: cmdkey /generic:{alvo} /user:SEU_EMAIL /pass")
-    try:
-        c = pcred.contents
-        return ctypes.string_at(c.CredentialBlob, c.CredentialBlobSize).decode("utf-16-le")
-    finally:
-        advapi.CredFree(pcred)
-
-
-def assunto_email(linhas: list[dict], inicio: date, fim: date) -> str:
-    n_cid = len({l["cidade"] for l in linhas})
-    n_bai = len({(l["cidade"], l["bairro"]) for l in linhas})
-    if not linhas:
-        return f"CPFL - Nenhum desligamento programado {periodo_txt(inicio, fim, True)}"
-    return (f"CPFL - Desligamentos programados {periodo_txt(inicio, fim, True)} "
-            f"({n_bai} bairro(s) em {n_cid} cidade(s))")
-
-
-def corpo_texto(linhas: list[dict], inicio: date, fim: date, limite_url: int = 7000) -> str:
-    """Corpo do e-mail em texto simples (vai direto no link do Gmail): bairro, horários,
-    tipo de serviço e ruas. O link do Gmail tem limite de tamanho: se não couber tudo,
-    os últimos bairros saem sem as ruas e, em último caso, a lista é cortada (tudo está no Excel)."""
-    def tam(linhas_txt):  # tamanho que o texto ocupa dentro do link
-        return len(urllib.parse.quote_plus("\n".join(linhas_txt)))
-
-    rodape = ["", "Lista completa também no Excel em anexo.", "Fonte: CPFL (spir.cpfl.com.br)"]
-    out = ["Bom dia,", "",
-           f"Segue a relação de desligamentos programados da CPFL para {periodo_txt(inicio, fim)}:", ""]
-    if not linhas:
-        out.append("Nenhum desligamento programado nas cidades atendidas.")
-    grupos: dict = defaultdict(lambda: defaultdict(list))
-    for l in linhas:
-        grupos[(l["data"], l["cidade"])][l["bairro"]].append(l)
-    cortado = sem_ruas = False
-    for (d, cidade) in sorted(grupos):
-        if cortado:
-            break
-        cab = cidade.upper() if inicio == fim else f"{cidade.upper()} - {d:%d/%m} ({DIAS_SEMANA[d.weekday()]})"
-        if out[-1] != "":
-            out.append("")
-        out.append(cab)
-        for bairro in sorted(grupos[(d, cidade)]):
-            janelas = sorted({(x["inicio"], x["fim"], x["tipo"], x["motivo"])
-                              for x in grupos[(d, cidade)][bairro]})
-            servico = lambda m: f" ({m})" if m else ""  # noqa: E731  tipo de serviço: Obra, Manutenção...
-            desl = [f"{a:%H:%M} às {b:%H:%M}{servico(m)}" for a, b, t, m in janelas if not t.startswith("Pisca")]
-            pisca = [f"{a:%H:%M}{servico(m)}" for a, b, t, m in janelas if t.startswith("Pisca")]
-            partes = []
-            if desl:
-                partes.append("desligamento " + ", ".join(desl))
-            if pisca:
-                partes.append("pisca (< 3 min) às " + ", ".join(pisca))
-            linha = f"  • {bairro.title()}: {'; '.join(partes)}"
-            ruas = sorted({r for x in grupos[(d, cidade)][bairro] for r in x["ruas"]})
-            bloco = [linha] + [f"      - {r}" for r in ruas]
-            if tam(out + bloco + rodape) <= limite_url:
-                out += bloco
-            elif tam(out + [linha + " (ruas no Excel)"] + rodape) <= limite_url:
-                out.append(linha + " (ruas no Excel)")
-                sem_ruas = True
-            else:
-                out += ["", "(... a lista continua no Excel em anexo)"]
-                cortado = True
-                break
-    if sem_ruas and not cortado:
-        rodape[1] = "Alguns bairros saíram sem as ruas por falta de espaço: veja o Excel em anexo."
-    return "\n".join(out + rodape)
-
-
-def gerar_pagina_envio_manual(linhas: list[dict], inicio: date, fim: date,
-                              anexos: list[str], destinatarios: list[str], conta: str = "") -> str:
-    """Página com o e-mail pronto: botões para copiar assunto/corpo e abrir o Gmail já preenchido.
-    `conta` escolhe qual Gmail abrir quando há várias contas logadas no navegador."""
-    e = html.escape
-    assunto = assunto_email(linhas, inicio, fim)
-    # vários arquivos: entre aspas e separados por espaço, como o campo "Nome" do Windows aceita
-    anexo = anexos[0] if len(anexos) == 1 else " ".join(f'"{a}"' for a in anexos)
-    nomes = " + ".join("Excel" if a.endswith(".xlsx") else "mapa KMZ" if a.endswith(".kmz") else
-                       os.path.basename(a) for a in anexos)
-    params = {"view": "cm", "fs": "1", "to": ",".join(destinatarios), "su": assunto,
-              "body": corpo_texto(linhas, inicio, fim)}
-    if conta:
-        params = {"authuser": conta, **params}
-    gmail = "https://mail.google.com/mail/?" + urllib.parse.urlencode(params)
-    aviso_conta = (f"Será aberto na conta: <b>{e(conta)}</b><br>" if conta else
-                   "⚠ Conta do Gmail não definida (campo \"remetente\" do email_config.json): "
-                   "o Gmail vai abrir na conta padrão do navegador.<br>")
-    barra = f"""<div id="barra" style="position:sticky;top:0;z-index:9;background:#1F4E78;color:#fff;
-padding:14px 18px;border-radius:8px;margin-bottom:18px;font-size:14px;box-shadow:0 2px 6px #0003">
-<div style="font-size:16px;font-weight:bold;margin-bottom:8px">Enviar este relatório por e-mail</div>
-<ol style="margin:0 0 10px 18px;padding:0;line-height:1.8">
-<li><button onclick="abrirGmail()">1. Abrir o Gmail</button> já com destinatário, assunto e
-  texto do e-mail preenchidos</li>
-<li><button onclick="copiar('anexo')">2. Copiar o caminho dos anexos ({e(nomes)})</button> → no Gmail clique no clipe
-  📎, cole o caminho no campo "Nome" da janela e aperte Enter</li>
-<li>Clique em <b>Enviar</b> no Gmail.</li></ol>
-<div style="font-size:12px;opacity:.85;margin-bottom:6px">Prefere o relatório com tabelas coloridas?
-  <button onclick="copiarCorpo()">Copiar tabelas</button> e cole no lugar do texto (Ctrl+V).</div>
-<div style="font-size:12px;opacity:.85">{aviso_conta}Para: {e(", ".join(destinatarios)) or "(preencher no Gmail)"}<br>Assunto: <span id="assunto">{e(assunto)}</span><br>
-Anexos: <span id="anexo">{e(anexo)}</span></div>
-<div id="aviso" style="margin-top:8px;font-weight:bold;color:#FFE699"></div></div>
-<div id="conteudo">"""
-    script = f"""</div><script>
-function avisar(t){{var a=document.getElementById('aviso');a.textContent=t;setTimeout(function(){{a.textContent=''}},4000)}}
-function abrirGmail(){{window.open({json.dumps(gmail)},'_blank')}}
-function copiar(id){{navigator.clipboard.writeText(document.getElementById(id).textContent)
- .then(function(){{avisar('Copiado!')}},function(){{avisar('Não consegui copiar: selecione o texto e use Ctrl+C')}})}}
-function copiarCorpo(){{var r=document.createRange();r.selectNodeContents(document.getElementById('conteudo'));
- var s=window.getSelection();s.removeAllRanges();s.addRange(r);
- var ok=false;try{{ok=document.execCommand('copy')}}catch(x){{}}s.removeAllRanges();
- avisar(ok?'Relatório copiado! Agora cole no corpo do e-mail (Ctrl+V).':'Não consegui copiar: selecione o relatório e use Ctrl+C')}}
-</script>"""
-    pagina = gerar_html(linhas, inicio, fim, para_email=True)
-    pagina = pagina.replace("<body>", "<body>" + barra, 1)
-    return pagina.replace("</body>", script + "</body>", 1)
-
-
-TIPOS_ANEXO = {".xlsx": ("application", "vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
-               ".kmz": ("application", "vnd.google-earth.kmz")}
-
-
-def montar_email(cfg: dict, linhas: list[dict], inicio: date, fim: date, anexos: list[str]):
-    from email.message import EmailMessage
-
-    msg = EmailMessage()
-    msg["Subject"] = assunto_email(linhas, inicio, fim)
-    msg["From"] = cfg.get("remetente") or cfg["usuario"]
-    msg["To"] = ", ".join(cfg["destinatarios"])
-    if cfg.get("copia"):
-        msg["Cc"] = ", ".join(cfg["copia"])
-    msg.set_content("Relatório de desligamentos programados da CPFL. "
-                    "Abra este e-mail em modo HTML ou veja o Excel em anexo.")
-    msg.add_alternative(gerar_html(linhas, inicio, fim, para_email=True), subtype="html")
-    for anexo in anexos:
-        maintype, subtype = TIPOS_ANEXO.get(os.path.splitext(anexo)[1].lower(),
-                                            ("application", "octet-stream"))
-        with open(anexo, "rb") as f:
-            msg.add_attachment(f.read(), maintype=maintype, subtype=subtype,
-                               filename=os.path.basename(anexo))
-    return msg
-
-
-def enviar_email(cfg: dict, msg) -> None:
-    import smtplib
-    import ssl
-
-    senha = ler_senha_windows(cfg.get("credencial_windows", "CPFL-SMTP"))
-    seg = cfg.get("seguranca", "starttls").lower()
-    ctx = ssl.create_default_context()
-    if seg == "ssl":
-        smtp = smtplib.SMTP_SSL(cfg["servidor"], int(cfg["porta"]), context=ctx, timeout=60)
-    else:
-        smtp = smtplib.SMTP(cfg["servidor"], int(cfg["porta"]), timeout=60)
-        if seg == "starttls":
-            smtp.starttls(context=ctx)
-    with smtp:
-        smtp.login(cfg["usuario"], senha)
-        smtp.send_message(msg)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Desligamentos programados CPFL")
     ap.add_argument("--dias", type=int, default=1,
                     help="quantos dias consultar a partir de amanhã (padrão 1 = só amanhã)")
-    ap.add_argument("--sem-email", action="store_true", help="não envia e-mail nesta execução")
-    ap.add_argument("--previa-email", action="store_true",
-                    help="monta o e-mail e salva como .eml para conferir, sem enviar")
     ap.add_argument("--mapa", action="store_true",
                     help="gera também o mapa das áreas afetadas (KMZ + prévia HTML)")
     ap.add_argument("--abrir", action="store_true",
-                    help="abre no navegador a página pronta para enviar o e-mail manualmente")
+                    help="abre o relatório no navegador ao terminar")
     args = ap.parse_args()
 
     # Rodando em segundo plano (pythonw / Agendador de Tarefas): grava a saída num log
@@ -466,62 +280,18 @@ def main() -> int:
     gerar_excel(linhas, base + ".xlsx", inicio, fim)
     with open(base + ".html", "w", encoding="utf-8") as f:
         f.write(gerar_html(linhas, inicio, fim))
-    anexos = [base + ".xlsx"]
     if args.mapa:
         from mapa_desligamentos import gerar_mapa
         print("Gerando mapa das áreas afetadas...")
         try:
             kmz, previa = gerar_mapa(linhas, base, f"CPFL - Desligamentos {periodo_txt(inicio, fim)}", PASTA_SAIDA)
-            anexos.append(kmz)
             print(f"  {kmz}\n  {previa}")
         except Exception as ex:  # noqa: BLE001  o mapa nunca impede o relatório
             print(f"ERRO ao gerar o mapa: {ex}")
 
-    cfg = {}
-    if os.path.exists(CONFIG_EMAIL):
-        with open(CONFIG_EMAIL, encoding="utf-8-sig") as f:  # aceita arquivo salvo com BOM
-            texto = f.read()
-        try:
-            # tolera vírgula sobrando antes de ] ou } (erro comum ao editar à mão)
-            import re
-            cfg = json.loads(re.sub(r",(\s*[\]}])", r"\1", texto))
-        except json.JSONDecodeError as ex:
-            print(f"ERRO no email_config.json (linha {ex.lineno}): {ex.msg}. Usando sem configuração.")
-            cfg = {}
-
-    # ---- página para envio manual (sempre gerada)
-    destinatarios = [d for d in cfg.get("destinatarios", []) if "suaempresa" not in d]
-    with open(base + "_enviar_email.html", "w", encoding="utf-8") as f:
-        conta = cfg.get("remetente") or cfg.get("usuario") or ""
-        conta = "" if "suaempresa" in conta else conta
-        f.write(gerar_pagina_envio_manual(linhas, inicio, fim, anexos, destinatarios, conta))
-    print(f"\nRelatórios gerados:\n  {base}.xlsx\n  {base}.html\n"
-          f"  {base}_enviar_email.html   <- abra este para enviar o e-mail manualmente")
+    print(f"\nRelatórios gerados:\n  {base}.xlsx\n  {base}.html")
     if args.abrir:
-        os.startfile(base + "_enviar_email.html")
-
-    # ---- envio automático (só se email_config.json estiver com "ativo": true)
-    if args.sem_email or not cfg:
-        return 0
-    if not cfg.get("ativo"):
-        print('E-mail desativado ("ativo": false em email_config.json).')
-        return 0
-    if not linhas and not cfg.get("enviar_mesmo_sem_desligamentos", False):
-        print("Nenhum desligamento no período: e-mail não enviado.")
-        return 0
-    try:
-        msg = montar_email(cfg, linhas, inicio, fim, anexos)
-        if args.previa_email:
-            caminho = base + "_previa_email.eml"
-            with open(caminho, "wb") as f:
-                f.write(bytes(msg))
-            print(f"Prévia do e-mail salva (não enviada): {caminho}")
-            return 0
-        enviar_email(cfg, msg)
-        print(f"E-mail enviado para: {', '.join(cfg['destinatarios'])}")
-    except Exception as ex:  # noqa: BLE001
-        print(f"ERRO ao enviar e-mail: {ex}")
-        return 1
+        webbrowser.open(Path(base + ".html").as_uri())
     return 0
 
 
