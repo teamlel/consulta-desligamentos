@@ -1,0 +1,26 @@
+name: release
+
+# Ao enviar uma tag (ex.: v1.0.0), gera o .exe e publica na página de Releases
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - run: python -m unittest discover -s tests
+        env:
+          PYTHONUTF8: "1"
+      - run: pyinstaller --onefile --windowed --name ConsultaDesligamentosCPFL app.py
+      - run: gh release create "$env:GITHUB_REF_NAME" dist/ConsultaDesligamentosCPFL.exe --title "$env:GITHUB_REF_NAME" --notes "Baixe o ConsultaDesligamentosCPFL.exe e clique duas vezes para abrir. Nao precisa instalar nada."
+        env:
+          GH_TOKEN: ${{ github.token }}

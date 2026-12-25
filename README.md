@@ -6,6 +6,16 @@ Automação em Python que consulta todo dia os desligamentos de energia programa
 
 ![Mapa das ruas e áreas afetadas](docs/mapa.png)
 
+## Baixar e usar (Windows)
+
+**[Baixar o ConsultaDesligamentosCPFL.exe](https://github.com/teamlel/consulta-desligamentos/releases/latest/download/ConsultaDesligamentosCPFL.exe)**
+
+Clique duas vezes e o programa consulta as cidades e mostra as manutenções programadas. Não precisa instalar nada. Dá para filtrar por cidade, ver as ruas afetadas e salvar em Excel.
+
+![Programa com a lista de desligamentos](docs/app.png)
+
+O arquivo não tem assinatura digital, então o Windows pode mostrar um aviso na primeira vez. Ele é gerado pelo [GitHub Actions](.github/workflows/release.yml) a partir deste código. Se preferir, rode `python app.py`.
+
 ## O problema
 
 Para um provedor de internet, falta de energia programada significa equipamento fora do ar e cliente ligando. A CPFL publica esses avisos, mas a consulta no portal é manual e feita uma cidade por vez.
@@ -50,7 +60,7 @@ flowchart LR
 - **Uso responsável do mapa.** As buscas no Nominatim respeitam o limite de uma por segundo e ficam em cache local.
 - **Senha fora do código.** O envio por SMTP lê a senha do Gerenciador de Credenciais do Windows.
 
-## Como usar
+## Como usar a automação completa
 
 Requer Python 3.10 ou superior.
 
