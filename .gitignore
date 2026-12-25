@@ -1,0 +1,8 @@
+# Dados locais: e-mails reais, relatórios gerados, logs e cache de ruas
+email_config.json
+relatorios/
+
+__pycache__/
+*.pyc
+.venv/
+.claude/
